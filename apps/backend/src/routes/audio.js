@@ -3,6 +3,9 @@ import multer from 'multer';
 import path from 'path';
 import { v4 as uuidv4 } from 'uuid';
 import { fileURLToPath } from 'url';
+import { execFile } from 'child_process';
+import fs from 'fs/promises';
+import os from 'os';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const router = express.Router();
@@ -183,5 +186,139 @@ function getChordNotes(chord) {
     };
     return chordMap[chord] || ['C', 'E', 'G'];
 }
+
+// Check if Demucs is installed
+router.get('/check-demucs', (req, res) => {
+    const python = os.platform() === 'win32' ? 'python' : '/usr/bin/python3';
+    execFile(python, ['-c', 'import demucs; print("ok")'], { timeout: 10000 }, (error) => {
+        if (error) {
+            return res.json({
+                installed: false,
+                message: 'Demucs is not installed. Run: pip install demucs torch torchaudio'
+            });
+        }
+        res.json({ installed: true, message: 'Demucs is ready' });
+    });
+});
+
+// Configure multer for stem separation uploads (larger limit)
+const stemStorage = multer.diskStorage({
+    destination: path.join(__dirname, '../../uploads'),
+    filename: (req, file, cb) => {
+        const ext = path.extname(file.originalname);
+        cb(null, `stem-${uuidv4()}${ext}`);
+    }
+});
+
+const stemUpload = multer({
+    storage: stemStorage,
+    limits: { fileSize: 100 * 1024 * 1024 }
+});
+
+// Separate audio into stems using Demucs
+router.post('/separate', stemUpload.single('audio'), async (req, res) => {
+    if (!req.file) {
+        return res.status(400).json({ error: 'No audio file provided' });
+    }
+
+    const sessionId = uuidv4();
+    const separatedDir = path.join(__dirname, '../../separated');
+    const outputDir = path.join(separatedDir, sessionId);
+
+    try {
+        // Ensure separated directory exists
+        await fs.mkdir(separatedDir, { recursive: true });
+        await fs.mkdir(outputDir, { recursive: true });
+
+        const inputPath = req.file.path;
+        const python = os.platform() === 'win32' ? 'python' : '/usr/bin/python3';
+
+        console.log(`🎵 Starting Demucs separation for: ${req.file.originalname}`);
+        console.log(`📂 Output directory: ${outputDir}`);
+
+        // Run Demucs
+        await new Promise((resolve, reject) => {
+            const proc = execFile(
+                python,
+                ['-m', 'demucs', '--two-stems=vocals', '-n', 'htdemucs', '-o', outputDir, inputPath],
+                { timeout: 600000 }, // 10 min timeout
+                (error, stdout, stderr) => {
+                    if (error) {
+                        console.error('❌ Demucs error:', error.message);
+                        console.error('stderr:', stderr);
+                        reject(new Error(`Demucs failed: ${error.message}`));
+                    } else {
+                        console.log('✅ Demucs completed');
+                        resolve();
+                    }
+                }
+            );
+        });
+
+        // Also run full 4-stem separation
+        await new Promise((resolve, reject) => {
+            const proc = execFile(
+                python,
+                ['-m', 'demucs', '-n', 'htdemucs', '-o', outputDir, inputPath],
+                { timeout: 600000 },
+                (error) => {
+                    if (error) {
+                        reject(new Error(`Demucs 4-stem failed: ${error.message}`));
+                    } else {
+                        resolve();
+                    }
+                }
+            );
+        });
+
+        // Find the output stems — Demucs outputs to: outputDir/htdemucs/<filename>/
+        const inputBasename = path.basename(inputPath, path.extname(inputPath));
+        const stemsDir = path.join(outputDir, 'htdemucs', inputBasename);
+
+        // Check if stems directory exists
+        try {
+            await fs.access(stemsDir);
+        } catch {
+            // Try listing what's actually in the output directory
+            const contents = await fs.readdir(outputDir, { recursive: true });
+            console.log('📁 Output contents:', contents);
+            throw new Error('Stems directory not found after Demucs processing');
+        }
+
+        const stemFiles = await fs.readdir(stemsDir);
+        console.log('🎶 Found stems:', stemFiles);
+
+        const stems = {};
+        const stemNames = ['vocals', 'drums', 'bass', 'other', 'no_vocals'];
+
+        for (const stemName of stemNames) {
+            const stemFile = stemFiles.find(f => f.startsWith(stemName));
+            if (stemFile) {
+                stems[stemName] = {
+                    name: stemName.charAt(0).toUpperCase() + stemName.slice(1).replace('_', ' '),
+                    url: `/separated/${sessionId}/htdemucs/${inputBasename}/${stemFile}`,
+                    filename: stemFile
+                };
+            }
+        }
+
+        // Cleanup uploaded file (optional, keep for re-processing)
+        // await fs.unlink(inputPath);
+
+        res.json({
+            success: true,
+            sessionId,
+            originalFile: req.file.originalname,
+            stems,
+            stemCount: Object.keys(stems).length
+        });
+
+    } catch (error) {
+        console.error('💥 Separation error:', error);
+        // Cleanup on error
+        try { await fs.rm(outputDir, { recursive: true, force: true }); } catch { }
+        res.status(500).json({ error: error.message });
+    }
+});
 
 export default router;

@@ -3,7 +3,10 @@ import MixerChannel from "../components/MixerChannel";
 import Timeline from "../components/Timeline";
 import LiveIntelligence from "../components/LiveIntelligence";
 import PianoKeyboard from "../components/PianoKeyboard";
+import TrackContextMenu from "../components/TrackContextMenu";
+import StemSeparationModal from "../components/StemSeparationModal";
 import { useAudioEngine } from "../hooks/useAudioEngine";
+import { separateStems } from "../utils/api";
 
 const TRACK_COLORS = [
   "#8B5CF6", "#C026D3", "#F59E0B", "#3B82F6",
@@ -11,12 +14,29 @@ const TRACK_COLORS = [
   "#22C55E", "#84CC16", "#06B6D4", "#A855F7"
 ];
 
+const STEM_COLORS = {
+  vocals: "#EC4899",
+  drums: "#F59E0B",
+  bass: "#3B82F6",
+  other: "#14B8A6",
+  no_vocals: "#6366F1"
+};
+
+const API_BASE = 'http://localhost:3001';
+
 export default function LiveStage() {
   const [tracks, setTracks] = useState([]);
   const [selectedTrackId, setSelectedTrackId] = useState(null);
   const [projectName, setProjectName] = useState("Untitled Project");
   const [scaleSettings, setScaleSettings] = useState({ rootNote: 'C', scaleType: 'major', scaleNotes: [] });
   const [detectedNote, setDetectedNote] = useState(null);
+
+  // Context menu state
+  const [contextMenu, setContextMenu] = useState(null);
+
+  // Stem separation state
+  const [separationModal, setSeparationModal] = useState({ open: false, trackName: '' });
+  const separationCancelledRef = useRef(false);
 
   const fileInputRef = useRef(null);
 
@@ -178,6 +198,117 @@ export default function LiveStage() {
     }));
   }
 
+  // ─── Context Menu ─────────────────────────────────────────
+  function handleTrackContextMenu(track, position) {
+    setContextMenu({ x: position.x, y: position.y, track });
+  }
+
+  function closeContextMenu() {
+    setContextMenu(null);
+  }
+
+  // ─── Stem Separation ──────────────────────────────────────
+  async function handleStemSeparation(track) {
+    if (!track.file) {
+      alert("This track has no source file for stem separation.");
+      return;
+    }
+
+    const currentTrackCount = tracks.length;
+    if (currentTrackCount + 4 > 12) {
+      alert(`Not enough track slots. You need 4 free slots but only have ${12 - currentTrackCount}. Delete some tracks first.`);
+      return;
+    }
+
+    separationCancelledRef.current = false;
+    setSeparationModal({ open: true, trackName: track.name });
+
+    try {
+      console.log(`🎵 Starting stem separation for: ${track.name}`);
+      const result = await separateStems(track.file);
+
+      if (separationCancelledRef.current) {
+        console.log('⏹ Separation cancelled by user');
+        return;
+      }
+
+      if (!result.success || !result.stems) {
+        throw new Error('Separation failed — no stems returned');
+      }
+
+      console.log('✅ Stems received:', Object.keys(result.stems));
+
+      const stemEntries = Object.entries(result.stems);
+      for (const [stemKey, stemData] of stemEntries) {
+        if (separationCancelledRef.current) break;
+        if (tracks.length >= 12) break;
+        if (stemKey === 'no_vocals' && result.stems.vocals) continue;
+
+        const stemUrl = `${API_BASE}${stemData.url}`;
+        const trackId = `track-${Date.now()}-${Math.random().toString(36).substr(2, 9)}`;
+        const color = STEM_COLORS[stemKey] || TRACK_COLORS[tracks.length % TRACK_COLORS.length];
+
+        const audioResponse = await fetch(stemUrl);
+        const audioBlob = await audioResponse.blob();
+        const stemFile = new File([audioBlob], stemData.filename, { type: 'audio/wav' });
+
+        const newTrack = {
+          id: trackId,
+          name: `${track.name} — ${stemData.name}`,
+          volume: 0.8,
+          pan: 0,
+          muted: false,
+          solo: false,
+          color,
+          file: stemFile,
+          fadeIn: 0,
+          fadeOut: 0,
+          isStem: true,
+          parentTrackName: track.name,
+          stemType: stemKey,
+          regions: [{
+            id: `region-${trackId}`,
+            startTime: 0,
+            duration: 30,
+            fadeIn: 0,
+            fadeOut: 0
+          }]
+        };
+
+        setTracks(prev => [...prev, newTrack]);
+
+        const loadResult = await loadTrack(trackId, stemFile);
+        if (loadResult.success) {
+          setTracks(prev => prev.map(t =>
+            t.id === trackId
+              ? { ...t, regions: [{ ...t.regions[0], duration: loadResult.duration }] }
+              : t
+          ));
+        }
+      }
+
+      // Mute the original track
+      toggleMute(track.id);
+      setTracks(prev => prev.map(t =>
+        t.id === track.id ? { ...t, muted: true } : t
+      ));
+
+      console.log('🎉 All stems loaded successfully!');
+    } catch (error) {
+      if (!separationCancelledRef.current) {
+        console.error('💥 Stem separation failed:', error);
+        alert(`Stem separation failed: ${error.message}`);
+      }
+    } finally {
+      setSeparationModal({ open: false, trackName: '' });
+    }
+  }
+
+  function handleCancelSeparation() {
+    separationCancelledRef.current = true;
+    setSeparationModal({ open: false, trackName: '' });
+  }
+
   function formatTime(seconds) {
     const mins = Math.floor(seconds / 60);
     const secs = Math.floor(seconds % 60);
@@ -278,6 +409,7 @@ export default function LiveStage() {
         onRegionUpdate={handleRegionUpdate}
         onSplitRegion={handleSplitRegion}
         waveformData={waveformData}
+        onTrackContextMenu={handleTrackContextMenu}
       />
 
       {/* Mixer */}
@@ -382,6 +514,27 @@ export default function LiveStage() {
         detectedNote={detectedNote}
         showScaleGuide={true}
         octaves={3}
+      />
+
+      {/* ── Context Menu Overlay ─────────────────────────── */}
+      {contextMenu && (
+        <TrackContextMenu
+          x={contextMenu.x}
+          y={contextMenu.y}
+          track={contextMenu.track}
+          onClose={closeContextMenu}
+          onExtractStems={handleStemSeparation}
+          onDeleteTrack={handleDeleteTrack}
+          onMuteToggle={handleMuteToggle}
+          onSoloToggle={handleSoloToggle}
+        />
+      )}
+
+      {/* ── Stem Separation Modal ────────────────────────── */}
+      <StemSeparationModal
+        isOpen={separationModal.open}
+        trackName={separationModal.trackName}
+        onCancel={handleCancelSeparation}
       />
     </main>
   );

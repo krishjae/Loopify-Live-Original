@@ -10,7 +10,8 @@ export default function Timeline({
     selectedTrackId,
     onRegionUpdate,
     onSplitRegion,
-    waveformData = {}
+    waveformData = {},
+    onTrackContextMenu
 }) {
     const timelineRef = useRef(null);
     const [zoom, setZoom] = useState(1);
@@ -101,57 +102,110 @@ export default function Timeline({
         markers.push(t);
     }
 
+    // Canvas-based continuous waveform component
+    const WaveformCanvas = useCallback(({ peaks, color, width, height }) => {
+        const canvasRef = useRef(null);
+
+        useEffect(() => {
+            const canvas = canvasRef.current;
+            if (!canvas || !peaks || peaks.length === 0) return;
+
+            const ctx = canvas.getContext('2d');
+            const dpr = window.devicePixelRatio || 1;
+            canvas.width = width * dpr;
+            canvas.height = height * dpr;
+            ctx.scale(dpr, dpr);
+            ctx.clearRect(0, 0, width, height);
+
+            const centerY = height / 2;
+            const numSamples = peaks.length / 2; // peaks has min/max pairs
+            const step = width / numSamples;
+
+            // Draw filled waveform
+            ctx.beginPath();
+            // Top half (max values) — go left to right
+            for (let i = 0; i < numSamples; i++) {
+                const max = peaks[i * 2 + 1]; // max value
+                const x = i * step;
+                const y = centerY - (max * centerY * 0.9);
+                if (i === 0) ctx.moveTo(x, y);
+                else ctx.lineTo(x, y);
+            }
+            // Bottom half (min values) — go right to left
+            for (let i = numSamples - 1; i >= 0; i--) {
+                const min = peaks[i * 2]; // min value
+                const x = i * step;
+                const y = centerY - (min * centerY * 0.9);
+                ctx.lineTo(x, y);
+            }
+            ctx.closePath();
+
+            // Fill with gradient
+            const gradient = ctx.createLinearGradient(0, 0, 0, height);
+            gradient.addColorStop(0, color + 'BB');
+            gradient.addColorStop(0.45, color + '99');
+            gradient.addColorStop(0.5, color + 'DD');
+            gradient.addColorStop(0.55, color + '99');
+            gradient.addColorStop(1, color + 'BB');
+            ctx.fillStyle = gradient;
+            ctx.fill();
+
+            // Center line
+            ctx.strokeStyle = color + '30';
+            ctx.lineWidth = 0.5;
+            ctx.beginPath();
+            ctx.moveTo(0, centerY);
+            ctx.lineTo(width, centerY);
+            ctx.stroke();
+        }, [peaks, color, width, height]);
+
+        return (
+            <canvas
+                ref={canvasRef}
+                style={{ width, height, display: 'block' }}
+            />
+        );
+    }, []);
+
     const renderWaveform = useCallback((track, region, width) => {
         const trackWaveform = waveformData[track.id];
-        const barCount = Math.min(100, Math.max(20, Math.floor(width / 4)));
+        const height = 48; // region inner height
 
         if (trackWaveform && trackWaveform.length > 0) {
-            const step = Math.floor(trackWaveform.length / barCount);
             return (
-                <div className="flex items-center justify-center h-full gap-px px-1">
-                    {Array.from({ length: barCount }, (_, i) => {
-                        const dataIndex = Math.min(i * step, trackWaveform.length - 1);
-                        const amplitude = trackWaveform[dataIndex] || 0;
-                        return (
-                            <div
-                                key={i}
-                                className="waveform-bar w-0.5 rounded-sm"
-                                style={{
-                                    height: `${Math.max(10, amplitude * 80)}%`,
-                                    background: track.color,
-                                    opacity: 0.7
-                                }}
-                            />
-                        );
-                    })}
+                <div className="h-full flex items-center">
+                    <WaveformCanvas
+                        peaks={trackWaveform}
+                        color={track.color}
+                        width={Math.max(width, 1)}
+                        height={height}
+                    />
                 </div>
             );
         }
 
+        // Fallback: generate a fake continuous waveform
+        const fakePeaks = [];
+        const fakeCount = 200;
+        for (let i = 0; i < fakeCount; i++) {
+            const x = i / fakeCount;
+            const wave1 = Math.sin(x * Math.PI * 8) * 0.3;
+            const wave2 = Math.sin(x * Math.PI * 16 + 0.5) * 0.2;
+            const wave3 = Math.sin(x * Math.PI * 4) * 0.5;
+            const amp = wave1 + wave2 + wave3;
+            fakePeaks.push(-Math.abs(amp) * 0.7, Math.abs(amp) * 0.7);
+        }
         return (
-            <div className="flex items-center justify-center h-full gap-px px-1">
-                {Array.from({ length: barCount }, (_, i) => {
-                    const x = i / barCount;
-                    const wave1 = Math.sin(x * Math.PI * 8) * 0.3;
-                    const wave2 = Math.sin(x * Math.PI * 16 + 0.5) * 0.2;
-                    const wave3 = Math.sin(x * Math.PI * 4) * 0.5;
-                    const height = Math.abs(wave1 + wave2 + wave3) * 60 + 20;
-
-                    return (
-                        <div
-                            key={i}
-                            className="waveform-bar w-0.5 rounded-sm transition-all duration-75"
-                            style={{
-                                height: `${height}%`,
-                                background: track.color,
-                                opacity: 0.6
-                            }}
-                        />
-                    );
-                })}
+            <div className="h-full flex items-center">
+                <WaveformCanvas
+                    peaks={fakePeaks}
+                    color={track.color}
+                    width={Math.max(width, 1)}
+                    height={height}
+                />
             </div>
         );
-    }, [waveformData]);
+    }, [waveformData, WaveformCanvas]);
 
     const tools = [
         { id: 'select', icon: 'M15 15l-2 5L9 9l11 4-5 2zm0 0l5 5M7.188 2.239l.777 2.897M5.136 7.965l-2.898-.777M13.95 4.05l-2.122 2.122m-5.657 5.656l-2.12 2.122', color: 'violet' },
@@ -276,6 +330,11 @@ export default function Timeline({
                                         <div
                                             key={region.id}
                                             onClick={(e) => handleRegionClick(e, track, region)}
+                                            onContextMenu={(e) => {
+                                                e.preventDefault();
+                                                e.stopPropagation();
+                                                onTrackContextMenu?.(track, { x: e.clientX, y: e.clientY });
+                                            }}
                                             className={`absolute top-1 bottom-1 rounded-lg overflow-hidden cursor-pointer transition-all ${activeTool === 'cut' ? 'hover:ring-1 hover:ring-fuchsia-400' : ''
                                                 } ${selectedTrackId === track.id ? 'ring-1 ring-white/15' : ''}`}
                                             style={{

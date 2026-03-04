@@ -2,7 +2,7 @@ import { useState, useRef, useCallback, useEffect } from "react";
 
 /**
  * Custom hook for managing multi-track audio playback
- * Uses Web Audio API for precise control
+ * Uses HTML Audio elements for reliable playback + Web Audio API for waveform analysis
  */
 export function useAudioEngine() {
     const [isPlaying, setIsPlaying] = useState(false);
@@ -10,169 +10,151 @@ export function useAudioEngine() {
     const [duration, setDuration] = useState(60);
     const [waveformData, setWaveformData] = useState({});
 
-    const audioContextRef = useRef(null);
     const tracksRef = useRef(new Map());
-    const startTimeRef = useRef(0);
     const animationRef = useRef(null);
+    const audioContextRef = useRef(null);
 
-    // Initialize audio context
-    const initContext = useCallback(() => {
-        if (!audioContextRef.current) {
+    // Get or create audio context (only for waveform analysis)
+    const getAudioContext = useCallback(() => {
+        if (!audioContextRef.current || audioContextRef.current.state === 'closed') {
             audioContextRef.current = new (window.AudioContext || window.webkitAudioContext)();
         }
         return audioContextRef.current;
     }, []);
 
-    // Extract waveform data from audio buffer
-    const extractWaveform = useCallback((audioBuffer, sampleCount = 200) => {
+    // Extract waveform peak data from audio buffer (min/max pairs for continuous waveform)
+    const extractWaveform = useCallback((audioBuffer, sampleCount = 800) => {
         const channelData = audioBuffer.getChannelData(0);
         const blockSize = Math.floor(channelData.length / sampleCount);
-        const waveform = [];
+        const peaks = [];
 
         for (let i = 0; i < sampleCount; i++) {
-            let sum = 0;
+            let min = 1;
+            let max = -1;
+            const offset = i * blockSize;
             for (let j = 0; j < blockSize; j++) {
-                sum += Math.abs(channelData[i * blockSize + j]);
+                const val = channelData[offset + j];
+                if (val < min) min = val;
+                if (val > max) max = val;
             }
-            waveform.push(sum / blockSize);
+            peaks.push(min, max);
         }
 
-        // Normalize
-        const max = Math.max(...waveform);
-        return waveform.map(v => v / max);
+        const absMax = peaks.reduce((m, v) => Math.max(m, Math.abs(v)), 0) || 1;
+        return peaks.map(v => v / absMax);
     }, []);
 
     // Load audio file into a track
     const loadTrack = useCallback(async (trackId, file) => {
-        const context = initContext();
-
         try {
-            const arrayBuffer = await file.arrayBuffer();
-            const audioBuffer = await context.decodeAudioData(arrayBuffer);
+            // Create object URL for HTML Audio playback
+            const objectUrl = URL.createObjectURL(file);
+            const audio = new Audio(objectUrl);
+            audio.preload = 'auto';
 
-            // Extract waveform data
-            const waveform = extractWaveform(audioBuffer);
-            setWaveformData(prev => ({ ...prev, [trackId]: waveform }));
+            // Wait for audio to be ready
+            await new Promise((resolve, reject) => {
+                audio.addEventListener('canplaythrough', resolve, { once: true });
+                audio.addEventListener('error', reject, { once: true });
+                audio.load();
+            });
 
+            const audioDuration = audio.duration;
+            console.log(`✅ Track loaded: ${trackId}, duration: ${audioDuration.toFixed(1)}s`);
+
+            // Extract waveform data using Web Audio API (analysis only)
+            try {
+                const context = getAudioContext();
+                const arrayBuffer = await file.arrayBuffer();
+                const audioBuffer = await context.decodeAudioData(arrayBuffer);
+                const waveform = extractWaveform(audioBuffer);
+                setWaveformData(prev => ({ ...prev, [trackId]: waveform }));
+            } catch (e) {
+                console.warn("Waveform extraction failed (audio will still play):", e);
+            }
+
+            // Store track data
             tracksRef.current.set(trackId, {
-                buffer: audioBuffer,
-                source: null,
-                gainNode: context.createGain(),
-                panNode: context.createStereoPanner(),
-                analyser: context.createAnalyser(),
-                muted: false,
-                solo: false,
+                audio,
+                objectUrl,
+                duration: audioDuration,
                 volume: 0.8,
                 pan: 0,
+                muted: false,
+                solo: false,
                 fadeIn: 0,
                 fadeOut: 0
             });
 
-            // Update duration to longest track
-            if (audioBuffer.duration > duration) {
-                setDuration(audioBuffer.duration);
+            // Set initial volume
+            audio.volume = 0.8;
+
+            // Update project duration to longest track
+            if (audioDuration > duration) {
+                setDuration(audioDuration);
             }
 
-            return { success: true, duration: audioBuffer.duration };
+            return { success: true, duration: audioDuration };
         } catch (error) {
             console.error("Failed to load track:", error);
             return { success: false, error };
         }
-    }, [duration, initContext, extractWaveform]);
+    }, [duration, getAudioContext, extractWaveform]);
 
-    // Apply fade envelope
-    const applyFades = useCallback((track, gainNode, trackDuration) => {
-        const context = audioContextRef.current;
-        if (!context) return;
-
-        const now = context.currentTime;
-        const endTime = now + trackDuration;
-
-        gainNode.gain.cancelScheduledValues(now);
-
-        if (track.fadeIn > 0) {
-            gainNode.gain.setValueAtTime(0, now);
-            gainNode.gain.linearRampToValueAtTime(track.volume, now + track.fadeIn);
-        } else {
-            gainNode.gain.setValueAtTime(track.volume, now);
-        }
-
-        if (track.fadeOut > 0) {
-            gainNode.gain.setValueAtTime(track.volume, endTime - track.fadeOut);
-            gainNode.gain.linearRampToValueAtTime(0, endTime);
-        }
-    }, []);
-
-    // Start playback
+    // Start playback on all tracks
     const play = useCallback(() => {
-        const context = initContext();
-        if (context.state === "suspended") {
-            context.resume();
-        }
-
         const tracks = tracksRef.current;
+        if (tracks.size === 0) return;
+
         const hasSoloTracks = Array.from(tracks.values()).some(t => t.solo);
 
+        console.log(`▶️ Play — tracks: ${tracks.size}, time: ${currentTime.toFixed(2)}s`);
+
         tracks.forEach((track, id) => {
-            if (track.source) {
-                track.source.stop();
-            }
-
-            const source = context.createBufferSource();
-            source.buffer = track.buffer;
-
-            // Connect: source -> gain -> pan -> destination
-            source.connect(track.gainNode);
-            track.gainNode.connect(track.panNode);
-            track.panNode.connect(context.destination);
-
-            // Apply current settings
             const shouldPlay = hasSoloTracks ? track.solo : !track.muted;
+            track.audio.volume = shouldPlay ? track.volume : 0;
+            track.audio.currentTime = currentTime;
 
             if (shouldPlay) {
-                applyFades(track, track.gainNode, track.buffer.duration - currentTime);
-            } else {
-                track.gainNode.gain.value = 0;
+                track.audio.play().catch(e => {
+                    console.error(`Failed to play track ${id}:`, e);
+                });
             }
-
-            track.panNode.pan.value = track.pan;
-
-            source.start(0, currentTime);
-            track.source = source;
         });
 
-        startTimeRef.current = context.currentTime - currentTime;
         setIsPlaying(true);
 
-        // Update time
+        // Animation loop to sync time display with audio
         const updateTime = () => {
-            if (audioContextRef.current) {
-                const elapsed = audioContextRef.current.currentTime - startTimeRef.current;
-                setCurrentTime(Math.min(elapsed, duration));
-
-                if (elapsed < duration) {
-                    animationRef.current = requestAnimationFrame(updateTime);
-                } else {
-                    stop();
+            // Find the first audible track to sync from
+            let refTime = currentTime;
+            for (const [, track] of tracksRef.current) {
+                if (!track.audio.paused) {
+                    refTime = track.audio.currentTime;
+                    break;
                 }
+            }
+
+            setCurrentTime(refTime);
+
+            if (refTime < duration) {
+                animationRef.current = requestAnimationFrame(updateTime);
+            } else {
+                stop();
             }
         };
         animationRef.current = requestAnimationFrame(updateTime);
-    }, [currentTime, duration, initContext, applyFades]);
+    }, [currentTime, duration]);
 
-    // Stop playback
+    // Stop all tracks
     const stop = useCallback(() => {
         if (animationRef.current) {
             cancelAnimationFrame(animationRef.current);
+            animationRef.current = null;
         }
 
         tracksRef.current.forEach((track) => {
-            if (track.source) {
-                try {
-                    track.source.stop();
-                } catch (e) { }
-                track.source = null;
-            }
+            track.audio.pause();
         });
 
         setIsPlaying(false);
@@ -185,13 +167,22 @@ export function useAudioEngine() {
 
     // Seek to time
     const seek = useCallback((time) => {
+        const clampedTime = Math.max(0, Math.min(time, duration));
         const wasPlaying = isPlaying;
-        if (isPlaying) {
+
+        if (wasPlaying) {
             stop();
         }
-        setCurrentTime(Math.max(0, Math.min(time, duration)));
+
+        // Set all audio elements to the new time
+        tracksRef.current.forEach((track) => {
+            track.audio.currentTime = clampedTime;
+        });
+
+        setCurrentTime(clampedTime);
+
         if (wasPlaying) {
-            setTimeout(play, 50);
+            setTimeout(() => play(), 30);
         }
     }, [isPlaying, stop, duration, play]);
 
@@ -200,20 +191,18 @@ export function useAudioEngine() {
         const track = tracksRef.current.get(trackId);
         if (track) {
             track.volume = volume;
-            if (track.gainNode && !track.muted) {
-                track.gainNode.gain.value = volume;
+            if (!track.muted) {
+                track.audio.volume = volume;
             }
         }
     }, []);
 
-    // Update track pan
+    // Update track pan (limited — HTML Audio doesn't support pan natively,
+    // but we store the value for UI display)
     const setTrackPan = useCallback((trackId, pan) => {
         const track = tracksRef.current.get(trackId);
         if (track) {
             track.pan = pan;
-            if (track.panNode) {
-                track.panNode.pan.value = pan;
-            }
         }
     }, []);
 
@@ -230,9 +219,7 @@ export function useAudioEngine() {
         const track = tracksRef.current.get(trackId);
         if (track) {
             track.muted = !track.muted;
-            if (track.gainNode) {
-                track.gainNode.gain.value = track.muted ? 0 : track.volume;
-            }
+            track.audio.volume = track.muted ? 0 : track.volume;
             return track.muted;
         }
         return false;
@@ -244,14 +231,11 @@ export function useAudioEngine() {
         if (track) {
             track.solo = !track.solo;
 
-            // Update all tracks based on solo state
             const hasSoloTracks = Array.from(tracksRef.current.values()).some(t => t.solo);
 
             tracksRef.current.forEach((t) => {
-                if (t.gainNode) {
-                    const shouldPlay = hasSoloTracks ? t.solo : !t.muted;
-                    t.gainNode.gain.value = shouldPlay ? t.volume : 0;
-                }
+                const shouldPlay = hasSoloTracks ? t.solo : !t.muted;
+                t.audio.volume = shouldPlay ? t.volume : 0;
             });
 
             return track.solo;
@@ -262,10 +246,10 @@ export function useAudioEngine() {
     // Remove track
     const removeTrack = useCallback((trackId) => {
         const track = tracksRef.current.get(trackId);
-        if (track?.source) {
-            try {
-                track.source.stop();
-            } catch (e) { }
+        if (track) {
+            track.audio.pause();
+            track.audio.src = '';
+            URL.revokeObjectURL(track.objectUrl);
         }
         tracksRef.current.delete(trackId);
         setWaveformData(prev => {
@@ -282,11 +266,9 @@ export function useAudioEngine() {
                 cancelAnimationFrame(animationRef.current);
             }
             tracksRef.current.forEach((track) => {
-                if (track.source) {
-                    try {
-                        track.source.stop();
-                    } catch (e) { }
-                }
+                track.audio.pause();
+                track.audio.src = '';
+                URL.revokeObjectURL(track.objectUrl);
             });
             if (audioContextRef.current) {
                 audioContextRef.current.close();

@@ -1,8 +1,11 @@
 import express from 'express';
 import cors from 'cors';
+import path from 'path';
+import { fileURLToPath } from 'url';
 import audioRoutes from './routes/audio.js';
 import tracksRoutes from './routes/tracks.js';
 
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const app = express();
 const PORT = process.env.PORT || 3001;
 
@@ -12,6 +15,9 @@ app.use(cors({
     credentials: true
 }));
 app.use(express.json());
+
+// Serve separated stems as static files
+app.use('/separated', express.static(path.join(__dirname, '../separated')));
 
 // Routes
 app.use('/api/audio', audioRoutes);

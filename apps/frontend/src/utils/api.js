@@ -177,3 +177,35 @@ function mockTrack(name) {
 }
 
 export { mockAnalysis, mockChords };
+
+/**
+ * Check if Demucs is installed on the backend
+ */
+export async function checkDemucs() {
+    try {
+        const response = await fetch(`${API_BASE}/audio/check-demucs`);
+        return await response.json();
+    } catch {
+        return { installed: false, message: 'Backend server not available' };
+    }
+}
+
+/**
+ * Separate audio into stems using Demucs
+ */
+export async function separateStems(file) {
+    const formData = new FormData();
+    formData.append('audio', file);
+
+    const response = await fetch(`${API_BASE}/audio/separate`, {
+        method: 'POST',
+        body: formData,
+    });
+
+    if (!response.ok) {
+        const errorText = await response.text();
+        throw new Error(`Separation failed (${response.status}): ${errorText}`);
+    }
+
+    return await response.json();
+}

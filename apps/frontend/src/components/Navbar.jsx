@@ -24,6 +24,7 @@ export default function Navbar() {
           <NavItem to="/production" label="Production" icon="✦" />
           <NavItem to="/learning" label="Learning" icon="♪" />
           <NavItem to="/live-stage" label="Live Stage" icon="◉" />
+          <NavItem to="/lyrics-scroller" label="Lyrics" icon="📜" />
         </nav>
 
         {/* Right Actions */}
@@ -65,6 +66,7 @@ export default function Navbar() {
           <MobileNavItem to="/production" label="Production" icon="✦" onClick={() => setMobileOpen(false)} />
           <MobileNavItem to="/learning" label="Learning" icon="♪" onClick={() => setMobileOpen(false)} />
           <MobileNavItem to="/live-stage" label="Live Stage" icon="◉" onClick={() => setMobileOpen(false)} />
+          <MobileNavItem to="/lyrics-scroller" label="Lyrics" icon="📜" onClick={() => setMobileOpen(false)} />
         </div>
       )}
     </>

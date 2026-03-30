@@ -347,3 +347,44 @@ body::before {
 main {
   animation: fadeIn 0.4s ease-out;
 }
+
+@keyframes fadeIn {
+  from { opacity: 0; transform: translateY(8px); }
+  to   { opacity: 1; transform: translateY(0); }
+}
+
+/* ── Lyrics Scroller Controls ── */
+.lyrics-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  height: 4px;
+  border-radius: 100px;
+  background: rgba(255, 255, 255, 0.08);
+  outline: none;
+}
+
+.lyrics-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: linear-gradient(135deg, var(--violet), var(--fuchsia));
+  cursor: pointer;
+  box-shadow: 0 0 8px rgba(139, 92, 246, 0.40);
+  transition: box-shadow 0.2s ease;
+}
+
+.lyrics-slider::-webkit-slider-thumb:hover {
+  box-shadow: 0 0 14px rgba(139, 92, 246, 0.60);
+}
+
+.lyrics-slider::-moz-range-thumb {
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: linear-gradient(135deg, var(--violet), var(--fuchsia));
+  border: none;
+  cursor: pointer;
+  box-shadow: 0 0 8px rgba(139, 92, 246, 0.40);
+}

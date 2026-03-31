@@ -11,8 +11,8 @@ const PORT = process.env.PORT || 3001;
 
 // Middleware
 app.use(cors({
-    origin: ['http://localhost:5173', 'http://localhost:3000'],
-    credentials: true
+  origin: ['http://localhost:5173', 'http://localhost:3000'],
+  credentials: true
 }));
 app.use(express.json());
 
@@ -25,9 +25,9 @@ app.use('/api/tracks', tracksRoutes);
 
 // Health check
 app.get('/api/health', (req, res) => {
-    res.json({ status: 'ok', timestamp: new Date().toISOString() });
+  res.json({ status: 'ok', timestamp: new Date().toISOString() });
 });
 
 app.listen(PORT, () => {
-    console.log(`🎵 Loopify Live API running on http://localhost:${PORT}`);
+  console.log(`🎵 Loopify Live API running on http://localhost:${PORT}`);
 });

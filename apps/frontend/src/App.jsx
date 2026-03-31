@@ -17,7 +17,7 @@ export default function App() {
     try {
       const raw = localStorage.getItem(SESSION_KEY);
       if (raw) setUser(JSON.parse(raw));
-    } catch {}
+    } catch { }
   }, []);
 
   const handleLogin = (session) => {

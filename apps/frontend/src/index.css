@@ -395,3 +395,287 @@ main {
   cursor: pointer;
   box-shadow: 0 0 8px rgba(139, 92, 246, 0.40);
 }
+
+/* ── Toast Notifications ── */
+.toast-enter {
+  animation: toastSlideIn 0.35s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.toast-exit {
+  animation: toastSlideOut 0.3s ease-in forwards;
+}
+
+@keyframes toastSlideIn {
+  from {
+    opacity: 0;
+    transform: translateX(100%) scale(0.95);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0) scale(1);
+  }
+}
+
+@keyframes toastSlideOut {
+  from {
+    opacity: 1;
+    transform: translateX(0) scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: translateX(100%) scale(0.95);
+  }
+}
+
+/* ── Drawer ── */
+.drawer-slide-enter {
+  animation: drawerSlide 0.35s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+@keyframes drawerSlide {
+  from { transform: translateX(100%); }
+  to { transform: translateX(0); }
+}
+
+.drawer-backdrop-enter {
+  animation: backdropFade 0.25s ease-out;
+}
+
+@keyframes backdropFade {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+/* ── Slide Up (mobile menu, general) ── */
+.animate-slide-up {
+  animation: slideUp 0.3s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+@keyframes slideUp {
+  from {
+    opacity: 0;
+    transform: translateY(12px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+/* ── Fade In (general) ── */
+.animate-fade-in {
+  animation: fadeIn 0.4s ease-out;
+}
+
+/* ── Scale In ── */
+.animate-scale-in {
+  animation: scaleIn 0.3s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+@keyframes scaleIn {
+  from {
+    opacity: 0;
+    transform: scale(0.95);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+/* ═══════════════════════════════════════════
+   DAW — Professional Digital Audio Workstation
+   ═══════════════════════════════════════════ */
+
+/* ── DAW Container ── */
+.daw-container {
+  font-family: Inter, system-ui, -apple-system, sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+
+/* ── DAW Button Base ── */
+.daw-btn {
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(255, 255, 255, 0.06);
+  color: rgba(255, 255, 255, 0.40);
+  transition: all 0.15s ease;
+}
+
+.daw-btn:hover {
+  background: rgba(255, 255, 255, 0.08);
+  color: rgba(255, 255, 255, 0.70);
+  border-color: rgba(255, 255, 255, 0.10);
+}
+
+.daw-btn:active {
+  background: rgba(255, 255, 255, 0.06);
+  transform: scale(0.97);
+}
+
+/* ── Transport ── */
+.daw-transport {
+  background: rgba(10, 10, 28, 0.95);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  z-index: 20;
+}
+
+/* ── Track List ── */
+.daw-tracklist {
+  flex-shrink: 0;
+  z-index: 10;
+}
+
+/* ── Arrangement ── */
+.daw-arrangement {
+  position: relative;
+}
+
+.daw-track-lane {
+  position: relative;
+}
+
+/* ── Mixer ── */
+.daw-mixer {
+  flex-shrink: 0;
+  max-height: 340px;
+}
+
+/* ── Detail Panel ── */
+.daw-detail {
+  flex-shrink: 0;
+}
+
+.daw-detail-collapsed {
+  flex-shrink: 0;
+}
+
+/* ── DAW Scrollbars ── */
+.daw-container ::-webkit-scrollbar {
+  width: 5px;
+  height: 5px;
+}
+
+.daw-container ::-webkit-scrollbar-track {
+  background: rgba(0, 0, 0, 0.2);
+}
+
+.daw-container ::-webkit-scrollbar-thumb {
+  background: rgba(139, 92, 246, 0.15);
+  border-radius: 100px;
+}
+
+.daw-container ::-webkit-scrollbar-thumb:hover {
+  background: rgba(139, 92, 246, 0.30);
+}
+
+/* ── Playhead animation ── */
+@keyframes playhead-glow {
+  0%, 100% {
+    box-shadow: 0 0 4px rgba(239, 68, 68, 0.4);
+  }
+  50% {
+    box-shadow: 0 0 8px rgba(239, 68, 68, 0.7);
+  }
+}
+
+/* ── Piano Roll Grid ── */
+.piano-roll-grid {
+  image-rendering: pixelated;
+}
+
+/* ── DAW Input Styling ── */
+.daw-container input[type="number"] {
+  -moz-appearance: textfield;
+}
+
+.daw-container input[type="number"]::-webkit-outer-spin-button,
+.daw-container input[type="number"]::-webkit-inner-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}
+
+/* ── Range Slider Thumbs (DAW context) ── */
+.daw-container input[type="range"] {
+  -webkit-appearance: none;
+  appearance: none;
+  background: transparent;
+}
+
+.daw-container input[type="range"]::-webkit-slider-runnable-track {
+  height: 2px;
+  background: rgba(255, 255, 255, 0.08);
+  border-radius: 100px;
+}
+
+/* ── Knob Cursor ── */
+.daw-container svg[class*="cursor-grab"] {
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+/* ── Responsive Gate ── */
+@media (max-width: 1023px) {
+  .daw-container {
+    display: none;
+  }
+}
+
+/* ── Resize Divider ── */
+.daw-resize-divider {
+  border-top: 1px solid rgba(255, 255, 255, 0.04);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.04);
+  z-index: 15;
+}
+
+.daw-resize-divider:active {
+  background: rgba(139, 92, 246, 0.12) !important;
+}
+
+/* ── Context Menu ── */
+.daw-context-menu {
+  backdrop-filter: blur(20px);
+  -webkit-backdrop-filter: blur(20px);
+}
+
+/* ── Scale Corrector ── */
+.daw-scale-corrector {
+  flex-shrink: 0;
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  z-index: 10;
+}
+
+/* ── Drop Zone Indicator ── */
+.daw-dropzone-active {
+  position: relative;
+}
+
+.daw-dropzone-active::after {
+  content: '';
+  position: absolute;
+  inset: 2px;
+  border: 2px dashed rgba(139, 92, 246, 0.30);
+  border-radius: 8px;
+  background: rgba(139, 92, 246, 0.03);
+  pointer-events: none;
+  z-index: 30;
+  animation: dropzone-pulse 1.5s ease-in-out infinite;
+}
+
+@keyframes dropzone-pulse {
+  0%, 100% {
+    border-color: rgba(139, 92, 246, 0.20);
+    background: rgba(139, 92, 246, 0.02);
+  }
+  50% {
+    border-color: rgba(139, 92, 246, 0.40);
+    background: rgba(139, 92, 246, 0.06);
+  }
+}
+
+/* ── Track Row hover delete button ── */
+.daw-tracklist .group:hover .daw-delete-btn {
+  opacity: 1;
+  pointer-events: auto;
+}

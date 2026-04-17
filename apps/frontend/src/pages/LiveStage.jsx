@@ -1,541 +1,655 @@
-import { useState, useRef, useCallback } from "react";
-import MixerChannel from "../components/MixerChannel";
-import Timeline from "../components/Timeline";
-import LiveIntelligence from "../components/LiveIntelligence";
-import PianoKeyboard from "../components/PianoKeyboard";
-import TrackContextMenu from "../components/TrackContextMenu";
-import StemSeparationModal from "../components/StemSeparationModal";
-import { useAudioEngine } from "../hooks/useAudioEngine";
-import { separateStems } from "../utils/api";
+import { useState, useEffect, useRef, useCallback } from 'react';
+import { useAuth } from '../context/AuthContext';
+import { useToast } from '../components/Toast';
 
-const TRACK_COLORS = [
-  "#8B5CF6", "#C026D3", "#F59E0B", "#3B82F6",
-  "#EC4899", "#14B8A6", "#EF4444", "#6366F1",
-  "#22C55E", "#84CC16", "#06B6D4", "#A855F7"
-];
+// DAW Components
+import TransportBar from '../daw/components/TransportBar';
+import TrackListPanel from '../daw/components/TrackListPanel';
+import ArrangementView from '../daw/components/ArrangementView';
+import DetailPanel from '../daw/components/DetailPanel';
+import MixerPanel from '../daw/components/MixerPanel';
+import FXPluginUI from '../daw/components/FXPluginUI';
+import DrumGrid from '../daw/components/DrumGrid';
+import ExportDialog from '../daw/components/ExportDialog';
+import TrackContextMenu from '../daw/components/TrackContextMenu';
+import ScaleCorrectorPanel from '../daw/components/ScaleCorrectorPanel';
+import ResizeDivider from '../daw/components/ui/ResizeDivider';
+
+// Engine
+import AudioEngine from '../daw/engine/AudioEngine';
+import SynthEngine from '../daw/engine/SynthEngine';
+import DrumMachine from '../daw/engine/DrumMachine';
+import Scheduler from '../daw/engine/Scheduler';
+import ProjectManager from '../daw/engine/ProjectManager';
+import { setupKeyboardShortcuts } from '../daw/engine/KeyboardShortcuts';
+
+// State
+import useDawStore, { TICKS_PER_BEAT } from '../daw/store/dawStore';
+import useUndoStore from '../daw/store/undoStore';
+
+// Background features (preserved from original)
+import LiveIntelligence from '../components/LiveIntelligence';
+import StemSeparationModal from '../components/StemSeparationModal';
+import SavedItemsDrawer from '../components/SavedItemsDrawer';
+import { separateStems, saveProject as apiSaveProject, getSavedProjects, getSavedProjectById, deleteSavedProject, updateSavedProject } from '../utils/api';
 
 const STEM_COLORS = {
-  vocals: "#EC4899",
-  drums: "#F59E0B",
-  bass: "#3B82F6",
-  other: "#14B8A6",
-  no_vocals: "#6366F1"
+  vocals: '#EC4899', drums: '#F59E0B', bass: '#3B82F6', other: '#14B8A6', no_vocals: '#6366F1',
 };
-
 const API_BASE = 'http://localhost:3001';
 
 export default function LiveStage() {
-  const [tracks, setTracks] = useState([]);
-  const [selectedTrackId, setSelectedTrackId] = useState(null);
-  const [projectName, setProjectName] = useState("Untitled Project");
+  const { user, token } = useAuth();
+  const [ToastContainer, showToast] = useToast();
+
+  // Engine instances
+  const audioEngineRef = useRef(null);
+  const synthEngineRef = useRef(null);
+  const drumMachineRef = useRef(null);
+  const schedulerRef = useRef(null);
+
+  // UI state
+  const [openFx, setOpenFx] = useState(null); // { trackId, fx }
+  const [showExport, setShowExport] = useState(false);
+  const [showLiveIntel, setShowLiveIntel] = useState(false);
+  const [screenTooSmall, setScreenTooSmall] = useState(false);
   const [scaleSettings, setScaleSettings] = useState({ rootNote: 'C', scaleType: 'major', scaleNotes: [] });
   const [detectedNote, setDetectedNote] = useState(null);
 
-  // Context menu state
-  const [contextMenu, setContextMenu] = useState(null);
+  // Resize state for mixer panel
+  const [mixerHeight, setMixerHeight] = useState(220);
+  const mixerBaseHeightRef = useRef(220);
 
-  // Stem separation state
+  // Context menu state
+  const [contextMenu, setContextMenu] = useState(null); // { x, y, track }
+
+  // Stem separation
   const [separationModal, setSeparationModal] = useState({ open: false, trackName: '' });
   const separationCancelledRef = useRef(false);
 
-  const fileInputRef = useRef(null);
+  // Saved projects (MongoDB)
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const [savedItems, setSavedItems] = useState([]);
+  const [savedLoading, setSavedLoading] = useState(false);
+  const [currentSaveId, setCurrentSaveId] = useState(null);
 
+  // DAW store
   const {
-    isPlaying,
-    currentTime,
-    duration,
-    waveformData,
-    play,
-    pause,
-    stop,
-    seek,
-    loadTrack,
-    removeTrack,
-    setTrackVolume,
-    setTrackPan,
-    setTrackFade,
-    toggleMute,
-    toggleSolo
-  } = useAudioEngine();
+    isPlaying, tracks, selectedTrackId, bpm, detailPanelMode, detailPanelClipId,
+    setPlaying, addTrack, addClip, updateTrack, updateFx, removeTrack,
+    toggleMute, toggleSolo, setTrackColor,
+  } = useDawStore();
 
-  async function handleFileUpload(e) {
-    const files = Array.from(e.target.files || []);
+  // ── Initialize engines ──
+  useEffect(() => {
+    audioEngineRef.current = AudioEngine.getInstance();
+    synthEngineRef.current = new SynthEngine();
+    drumMachineRef.current = new DrumMachine();
+    schedulerRef.current = new Scheduler(useDawStore);
+
+    // Pre-warm audio context on first user gesture
+    const warmUp = async () => {
+      try {
+        await audioEngineRef.current.warmUp();
+      } catch (e) {
+        // Warm-up may fail silently before user gesture — that's okay
+      }
+      document.removeEventListener('click', warmUp);
+      document.removeEventListener('keydown', warmUp);
+      document.removeEventListener('touchstart', warmUp);
+    };
+    document.addEventListener('click', warmUp, { once: true });
+    document.addEventListener('keydown', warmUp, { once: true });
+    document.addEventListener('touchstart', warmUp, { once: true });
+
+    return () => {
+      schedulerRef.current?.stop();
+      synthEngineRef.current?.disposeAll();
+      audioEngineRef.current?.dispose();
+      document.removeEventListener('click', warmUp);
+      document.removeEventListener('keydown', warmUp);
+      document.removeEventListener('touchstart', warmUp);
+    };
+  }, []);
+
+  // ── Keyboard shortcuts ──
+  useEffect(() => {
+    return setupKeyboardShortcuts(useDawStore, useUndoStore);
+  }, []);
+
+  // ── Responsive check ──
+  useEffect(() => {
+    const check = () => setScreenTooSmall(window.innerWidth < 1024);
+    check();
+    window.addEventListener('resize', check);
+    return () => window.removeEventListener('resize', check);
+  }, []);
+
+  // ── Play/Stop sync with scheduler ──
+  useEffect(() => {
+    const engine = audioEngineRef.current;
+    const scheduler = schedulerRef.current;
+    const synth = synthEngineRef.current;
+
+    if (isPlaying) {
+      (async () => {
+        await engine.ensureContext();
+        await drumMachineRef.current.loadDefaults();
+
+        // Create track audio nodes for any new tracks
+        const state = useDawStore.getState();
+        state.tracks.forEach((track) => {
+          if (!engine.tracks.has(track.id)) {
+            engine.createTrackNodes(track.id);
+          }
+          // Apply current volume/pan/mute
+          engine.setTrackVolume(track.id, track.volume);
+          engine.setTrackPan(track.id, track.pan);
+          if (track.mute) engine.setTrackMute(track.id, true, track.volume);
+
+          // Create synths for MIDI tracks
+          if (track.type === 'midi' && !synth.getSynth(track.id)) {
+            const trackNodes = engine.tracks.get(track.id);
+            synth.createSynth(track.id, track.synthType || 'polysynth', track.synthParams, trackNodes?.gainNode);
+          }
+        });
+
+        // Schedule MIDI notes — read state once in callback
+        scheduler.onSchedule((fromTick, toTick, audioTime) => {
+          const s = useDawStore.getState();
+          const currentBpm = s.bpm;
+          s.tracks.forEach((track) => {
+            if (track.mute) return;
+
+            if (track.type === 'midi') {
+              track.clips.forEach((clip) => {
+                (clip.notes || []).forEach((note) => {
+                  const noteTick = clip.startTick + note.startTick;
+                  if (noteTick >= fromTick && noteTick < toTick) {
+                    const when = scheduler.tickToAudioTime(noteTick);
+                    const durationSec = (note.durationTicks / TICKS_PER_BEAT) * (60 / currentBpm);
+                    synth.triggerNote(track.id, note.pitch, durationSec, when, note.velocity / 127);
+                  }
+                });
+              });
+            }
+
+            // Schedule audio clips
+            if (track.type === 'audio') {
+              track.clips.forEach((clip) => {
+                if (clip.audioBufferKey && clip.startTick >= fromTick && clip.startTick < toTick) {
+                  const when = scheduler.tickToAudioTime(clip.startTick);
+                  engine.playBuffer(track.id, clip.audioBufferKey, when);
+                }
+              });
+            }
+          });
+        });
+
+        scheduler.start();
+      })();
+    } else {
+      scheduler.stop();
+      engine.stopAll();
+      synth.synths.forEach((_, id) => synth.releaseAll(id));
+    }
+  }, [isPlaying]);
+
+  // ── Track volume/pan/mute sync ──
+  useEffect(() => {
+    const engine = audioEngineRef.current;
+    if (!engine._initialized) return;
+
+    tracks.forEach((track) => {
+      if (engine.tracks.has(track.id)) {
+        engine.setTrackVolume(track.id, track.mute ? 0 : track.volume);
+        engine.setTrackPan(track.id, track.pan);
+      }
+    });
+  }, [tracks.map((t) => `${t.volume}-${t.pan}-${t.mute}-${t.solo}`).join(',')]);
+
+  // ── Handle audio file drop on timeline ──
+  const handleDropAudioFile = useCallback(async (files, trackIndex, tickPosition) => {
+    const engine = audioEngineRef.current;
+    await engine.ensureContext();
 
     for (const file of files) {
-      if (tracks.length >= 12) {
-        alert("Maximum 12 tracks allowed");
+      const trackId = addTrack('audio', file.name.replace(/\.[^/.]+$/, ''));
+      const bufferKey = `audio-${trackId}-${Date.now()}`;
+
+      try {
+        const audioBuffer = await engine.loadAudioFile(bufferKey, file);
+        const waveformPeaks = engine.extractWaveform(audioBuffer);
+
+        // Create audio clip
+        const durationTicks = (audioBuffer.duration / 60) * bpm * TICKS_PER_BEAT;
+        addClip(trackId, {
+          type: 'audio',
+          name: file.name.replace(/\.[^/.]+$/, ''),
+          startTick: Math.round(tickPosition || 0),
+          durationTicks: Math.round(durationTicks),
+          audioBufferKey: bufferKey,
+          audioDuration: audioBuffer.duration,
+          waveformPeaks,
+        });
+
+        engine.createTrackNodes(trackId);
+        showToast(`Loaded: ${file.name}`, 'success');
+      } catch (err) {
+        console.error('Failed to load audio:', err);
+        showToast(`Failed to load ${file.name}`, 'error');
+      }
+    }
+  }, [bpm, addTrack, addClip, showToast]);
+
+  // ── Handle file drop on track list panel (always starts at tick 0) ──
+  const handleTrackListDropFile = useCallback(async (files) => {
+    await handleDropAudioFile(files, 0, 0);
+  }, [handleDropAudioFile]);
+
+  // ── FX UI ──
+  const handleOpenFx = (trackId, fx) => {
+    setOpenFx({ trackId, fx });
+  };
+
+  const handleUpdateFx = (trackId, fxId, updates) => {
+    updateFx(trackId, fxId, updates);
+  };
+
+  // ── Context Menu ──
+  const handleTrackContextMenu = (e, track) => {
+    setContextMenu({ x: e.clientX, y: e.clientY, track });
+  };
+
+  const handleContextMenuAction = useCallback(async (action, track) => {
+    switch (action) {
+      case 'separate-stems':
+        handleStemSeparation(track);
+        break;
+      case 'rename':
+        // Trigger inline rename by selecting the track (TrackRow handles double-click)
+        useDawStore.getState().selectTrack(track.id);
+        showToast('Double-click the track name to rename', 'info');
+        break;
+      case 'duplicate': {
+        const newId = addTrack(track.type, `${track.name} (Copy)`);
+        const newTrack = useDawStore.getState().getTrackById(newId);
+        if (newTrack) {
+          updateTrack(newId, {
+            volume: track.volume,
+            pan: track.pan,
+            color: track.color,
+            synthType: track.synthType,
+            synthParams: track.synthParams,
+          });
+        }
+        showToast('Track duplicated', 'success');
         break;
       }
-
-      const trackId = `track-${Date.now()}-${Math.random().toString(36).substr(2, 9)}`;
-      const color = TRACK_COLORS[tracks.length % TRACK_COLORS.length];
-
-      const newTrack = {
-        id: trackId,
-        name: file.name.replace(/\.[^/.]+$/, ""),
-        volume: 0.8,
-        pan: 0,
-        muted: false,
-        solo: false,
-        color,
-        file,
-        fadeIn: 0,
-        fadeOut: 0,
-        regions: [{
-          id: `region-${trackId}`,
-          startTime: 0,
-          duration: 30,
-          fadeIn: 0,
-          fadeOut: 0
-        }]
-      };
-
-      setTracks(prev => [...prev, newTrack]);
-
-      const result = await loadTrack(trackId, file);
-      if (result.success) {
-        setTracks(prev => prev.map(t =>
-          t.id === trackId
-            ? { ...t, regions: [{ ...t.regions[0], duration: result.duration }] }
-            : t
-        ));
-      }
+      case 'color':
+        // ColorPicker is already handled in TrackRow via click on color strip
+        showToast('Click the color strip on the track to change color', 'info');
+        break;
+      case 'mute':
+        toggleMute(track.id);
+        break;
+      case 'solo':
+        toggleSolo(track.id);
+        break;
+      case 'delete':
+        removeTrack(track.id);
+        showToast('Track deleted', 'success');
+        break;
     }
-
-    e.target.value = "";
-  }
-
-  function handleVolumeChange(trackId, volume) {
-    setTracks(prev => prev.map(t =>
-      t.id === trackId ? { ...t, volume } : t
-    ));
-    setTrackVolume(trackId, volume);
-  }
-
-  function handlePanChange(trackId, pan) {
-    setTracks(prev => prev.map(t =>
-      t.id === trackId ? { ...t, pan } : t
-    ));
-    setTrackPan(trackId, pan);
-  }
-
-  function handleFadeChange(trackId, fadeType, value) {
-    setTracks(prev => prev.map(t =>
-      t.id === trackId ? { ...t, [fadeType]: value } : t
-    ));
-    setTrackFade(trackId, fadeType, value);
-  }
-
-  function handleMuteToggle(trackId) {
-    const muted = toggleMute(trackId);
-    setTracks(prev => prev.map(t =>
-      t.id === trackId ? { ...t, muted } : t
-    ));
-  }
-
-  function handleSoloToggle(trackId) {
-    const solo = toggleSolo(trackId);
-    setTracks(prev => prev.map(t =>
-      t.id === trackId ? { ...t, solo } : t
-    ));
-  }
-
-  function handleNameChange(trackId, name) {
-    setTracks(prev => prev.map(t =>
-      t.id === trackId ? { ...t, name } : t
-    ));
-  }
-
-  function handleDeleteTrack(trackId) {
-    removeTrack(trackId);
-    setTracks(prev => prev.filter(t => t.id !== trackId));
-    if (selectedTrackId === trackId) {
-      setSelectedTrackId(null);
-    }
-  }
-
-  function handleRegionUpdate(trackId, regionId, updates) {
-    setTracks(prev => prev.map(t =>
-      t.id === trackId ? {
-        ...t,
-        regions: t.regions.map(r =>
-          r.id === regionId ? { ...r, ...updates } : r
-        )
-      } : t
-    ));
-  }
-
-  function handleSplitRegion(trackId, regionId, splitTime) {
-    setTracks(prev => prev.map(t => {
-      if (t.id !== trackId) return t;
-
-      const regionIndex = t.regions.findIndex(r => r.id === regionId);
-      if (regionIndex === -1) return t;
-
-      const region = t.regions[regionIndex];
-      const relativeTime = splitTime - region.startTime;
-
-      if (relativeTime <= 0.5 || relativeTime >= region.duration - 0.5) {
-        return t;
-      }
-
-      const newRegions = [...t.regions];
-
-      newRegions[regionIndex] = {
-        ...region,
-        duration: relativeTime
-      };
-
-      newRegions.splice(regionIndex + 1, 0, {
-        id: `region-${Date.now()}`,
-        startTime: splitTime,
-        duration: region.duration - relativeTime,
-        fadeIn: 0,
-        fadeOut: region.fadeOut
-      });
-
-      return { ...t, regions: newRegions };
-    }));
-  }
-
-  // ─── Context Menu ─────────────────────────────────────────
-  function handleTrackContextMenu(track, position) {
-    setContextMenu({ x: position.x, y: position.y, track });
-  }
-
-  function closeContextMenu() {
     setContextMenu(null);
-  }
+  }, [addTrack, updateTrack, removeTrack, toggleMute, toggleSolo, showToast]);
 
-  // ─── Stem Separation ──────────────────────────────────────
-  async function handleStemSeparation(track) {
-    if (!track.file) {
-      alert("This track has no source file for stem separation.");
+  // ── Stem Separation (Demucs) ──
+  const handleStemSeparation = useCallback(async (track) => {
+    // Re-fetch track from store to get the latest data including clips
+    const freshTrack = useDawStore.getState().getTrackById(track.id);
+    if (!freshTrack || freshTrack.type !== 'audio' || !freshTrack.clips?.length) {
+      showToast('Select an audio track with clips to separate', 'error');
       return;
     }
 
-    const currentTrackCount = tracks.length;
-    if (currentTrackCount + 4 > 12) {
-      alert(`Not enough track slots. You need 4 free slots but only have ${12 - currentTrackCount}. Delete some tracks first.`);
+    const engine = audioEngineRef.current;
+    const firstClip = freshTrack.clips[0];
+    const audioBuffer = engine.audioBuffers.get(firstClip.audioBufferKey);
+
+    if (!audioBuffer) {
+      showToast('Audio buffer not found. Please re-import the audio file.', 'error');
       return;
     }
 
+    // Show separation modal
     separationCancelledRef.current = false;
-    setSeparationModal({ open: true, trackName: track.name });
+    setSeparationModal({ open: true, trackName: freshTrack.name });
 
     try {
-      console.log(`🎵 Starting stem separation for: ${track.name}`);
-      const result = await separateStems(track.file);
+      // Export AudioBuffer to WAV blob
+      const wavBlob = engine.audioBufferToWav(audioBuffer);
+      const wavFile = new File([wavBlob], `${freshTrack.name}.wav`, { type: 'audio/wav' });
 
-      if (separationCancelledRef.current) {
-        console.log('⏹ Separation cancelled by user');
-        return;
+      // Send to backend for Demucs separation
+      console.log('🎵 Sending audio for stem separation...');
+      const result = await separateStems(wavFile);
+      console.log('🎶 Demucs result:', result);
+
+      if (separationCancelledRef.current) return;
+
+      if (!result.stems || Object.keys(result.stems).length === 0) {
+        throw new Error('No stems returned from Demucs. Check if Demucs is installed on the backend.');
       }
 
-      if (!result.success || !result.stems) {
-        throw new Error('Separation failed — no stems returned');
+      // Mute the original track (keep it alongside stems)
+      updateTrack(freshTrack.id, { mute: true });
+      if (engine.tracks.has(freshTrack.id)) {
+        engine.setTrackMute(freshTrack.id, true, freshTrack.volume);
       }
 
-      console.log('✅ Stems received:', Object.keys(result.stems));
+      // Create stem tracks — backend returns:
+      // { stems: { "vocals": { name, url, filename }, "drums": { name, url, filename }, ... } }
+      const stemNames = ['vocals', 'drums', 'bass', 'other'];
+      const stemEntries = Object.entries(result.stems || {}).filter(([name]) =>
+        stemNames.includes(name)
+      );
 
-      const stemEntries = Object.entries(result.stems);
-      for (const [stemKey, stemData] of stemEntries) {
-        if (separationCancelledRef.current) break;
-        if (tracks.length >= 12) break;
-        if (stemKey === 'no_vocals' && result.stems.vocals) continue;
+      console.log(`🎯 Processing ${stemEntries.length} stems...`);
 
-        const stemUrl = `${API_BASE}${stemData.url}`;
-        const trackId = `track-${Date.now()}-${Math.random().toString(36).substr(2, 9)}`;
-        const color = STEM_COLORS[stemKey] || TRACK_COLORS[tracks.length % TRACK_COLORS.length];
+      let loadedCount = 0;
+      for (const [stemName, stemData] of stemEntries) {
+        // stemData is an object: { name: "Vocals", url: "/separated/...", filename: "vocals.wav" }
+        const stemUrl = stemData.url || stemData;
+        const displayName = stemData.name || stemName.charAt(0).toUpperCase() + stemName.slice(1);
 
-        const audioResponse = await fetch(stemUrl);
-        const audioBlob = await audioResponse.blob();
-        const stemFile = new File([audioBlob], stemData.filename, { type: 'audio/wav' });
+        const stemTrackId = addTrack('audio', `${freshTrack.name} - ${displayName}`);
 
-        const newTrack = {
-          id: trackId,
-          name: `${track.name} — ${stemData.name}`,
-          volume: 0.8,
-          pan: 0,
-          muted: false,
-          solo: false,
-          color,
-          file: stemFile,
-          fadeIn: 0,
-          fadeOut: 0,
-          isStem: true,
-          parentTrackName: track.name,
-          stemType: stemKey,
-          regions: [{
-            id: `region-${trackId}`,
-            startTime: 0,
-            duration: 30,
-            fadeIn: 0,
-            fadeOut: 0
-          }]
-        };
+        try {
+          // Load stem audio from backend — URL is relative like "/separated/uuid/htdemucs/filename/vocals.wav"
+          const fullUrl = `${API_BASE}${stemUrl}`;
+          console.log(`  📥 Loading stem: ${stemName} from ${fullUrl}`);
 
-        setTracks(prev => [...prev, newTrack]);
+          const stemResponse = await fetch(fullUrl);
+          if (!stemResponse.ok) {
+            throw new Error(`HTTP ${stemResponse.status}: ${stemResponse.statusText}`);
+          }
 
-        const loadResult = await loadTrack(trackId, stemFile);
-        if (loadResult.success) {
-          setTracks(prev => prev.map(t =>
-            t.id === trackId
-              ? { ...t, regions: [{ ...t.regions[0], duration: loadResult.duration }] }
-              : t
-          ));
+          const stemArrayBuffer = await stemResponse.arrayBuffer();
+          if (stemArrayBuffer.byteLength === 0) {
+            throw new Error('Empty audio data received');
+          }
+
+          await engine.ensureContext();
+          const stemAudioBuffer = await engine.ctx.decodeAudioData(stemArrayBuffer.slice(0));
+
+          const stemBufferKey = `stem-${stemTrackId}-${stemName}-${Date.now()}`;
+          engine.audioBuffers.set(stemBufferKey, stemAudioBuffer);
+          const stemWaveform = engine.extractWaveform(stemAudioBuffer);
+
+          // Set stem track color
+          updateTrack(stemTrackId, { color: STEM_COLORS[stemName] || '#8B5CF6' });
+
+          // Create clip at the same position as the original
+          const currentBpm = useDawStore.getState().bpm;
+          const stemDurationTicks = (stemAudioBuffer.duration / 60) * currentBpm * TICKS_PER_BEAT;
+          addClip(stemTrackId, {
+            type: 'audio',
+            name: displayName,
+            startTick: firstClip.startTick,
+            durationTicks: Math.round(stemDurationTicks),
+            audioBufferKey: stemBufferKey,
+            audioDuration: stemAudioBuffer.duration,
+            waveformPeaks: stemWaveform,
+          });
+
+          engine.createTrackNodes(stemTrackId);
+          loadedCount++;
+          console.log(`  ✅ Stem loaded: ${stemName} (${stemAudioBuffer.duration.toFixed(1)}s)`);
+        } catch (stemErr) {
+          console.error(`  ❌ Failed to load stem ${stemName}:`, stemErr);
+          showToast(`Failed to load ${displayName} stem: ${stemErr.message}`, 'error');
         }
       }
 
-      // Mute the original track
-      toggleMute(track.id);
-      setTracks(prev => prev.map(t =>
-        t.id === track.id ? { ...t, muted: true } : t
-      ));
-
-      console.log('🎉 All stems loaded successfully!');
-    } catch (error) {
-      if (!separationCancelledRef.current) {
-        console.error('💥 Stem separation failed:', error);
-        alert(`Stem separation failed: ${error.message}`);
-      }
-    } finally {
       setSeparationModal({ open: false, trackName: '' });
+      if (loadedCount > 0) {
+        showToast(`✅ ${loadedCount} stems separated for "${freshTrack.name}"!`, 'success');
+      } else {
+        showToast('Stems were separated but none could be loaded. Check backend logs.', 'error');
+      }
+    } catch (err) {
+      setSeparationModal({ open: false, trackName: '' });
+      if (!separationCancelledRef.current) {
+        console.error('Stem separation failed:', err);
+        showToast(`Stem separation failed: ${err.message}`, 'error');
+      }
     }
+  }, [bpm, addTrack, addClip, updateTrack, showToast]);
+
+  // ── Mixer resize handler ──
+  const handleMixerResize = useCallback((delta, isFinal) => {
+    if (isFinal) {
+      const newHeight = Math.max(120, Math.min(400, mixerBaseHeightRef.current - delta));
+      setMixerHeight(newHeight);
+      mixerBaseHeightRef.current = newHeight;
+    } else {
+      const newHeight = Math.max(120, Math.min(400, mixerBaseHeightRef.current - delta));
+      setMixerHeight(newHeight);
+    }
+  }, []);
+
+  // ── Export handlers ──
+  const handleExportWav = async (onProgress) => {
+    await ProjectManager.exportWav(useDawStore, audioEngineRef.current, onProgress);
+    showToast('WAV exported!', 'success');
+  };
+
+  const handleExportMidi = async (trackId) => {
+    await ProjectManager.exportMidi(useDawStore, trackId);
+    showToast('MIDI exported!', 'success');
+  };
+
+  // ── Project save/load (MongoDB + IndexedDB) ──
+  const handleSave = async () => {
+    try {
+      const projectData = useDawStore.getState().getProjectData();
+
+      // Save to IndexedDB
+      await ProjectManager.saveProject(projectData);
+
+      // Also save to MongoDB if authenticated
+      if (user && token) {
+        const trackData = tracks.map((t) => ({
+          name: t.name, volume: t.volume, pan: t.pan, muted: t.mute, solo: t.solo,
+          color: t.color, type: t.type, clips: t.clips.length,
+        }));
+        const data = { projectName: projectData.projectName, tracks: trackData };
+        if (currentSaveId) {
+          await updateSavedProject(currentSaveId, data, token);
+        } else {
+          const result = await apiSaveProject(data, token);
+          setCurrentSaveId(result._id);
+        }
+      }
+      showToast('Project saved!', 'success');
+    } catch (err) {
+      showToast(err.message || 'Save failed', 'error');
+    }
+  };
+
+  const handleOpenDrawer = async () => {
+    setDrawerOpen(true);
+    if (!token) return;
+    setSavedLoading(true);
+    try {
+      const items = await getSavedProjects(token);
+      setSavedItems(items);
+    } catch { setSavedItems([]); }
+    setSavedLoading(false);
+  };
+
+  const handleLoadProject = async (item) => {
+    try {
+      const full = await getSavedProjectById(item._id, token);
+      useDawStore.getState().setProjectName(full.projectName || 'Untitled');
+      setCurrentSaveId(full._id);
+      setDrawerOpen(false);
+      showToast('Project metadata loaded', 'info');
+    } catch { showToast('Failed to load', 'error'); }
+  };
+
+  const handleDeleteProject = async (id) => {
+    try {
+      await deleteSavedProject(id, token);
+      setSavedItems((p) => p.filter((i) => i._id !== id));
+      if (currentSaveId === id) setCurrentSaveId(null);
+      showToast('Deleted', 'success');
+    } catch { showToast('Delete failed', 'error'); }
+  };
+
+  // ── MIDI file import ──
+  const handleMidiImport = useCallback(async (e) => {
+    const file = e.target?.files?.[0];
+    if (!file) return;
+    try {
+      await ProjectManager.importMidi(file, useDawStore.getState());
+      showToast('MIDI imported!', 'success');
+    } catch (err) {
+      showToast('MIDI import failed', 'error');
+    }
+    e.target.value = '';
+  }, [showToast]);
+
+  // ── Screen too small message ──
+  if (screenTooSmall) {
+    return (
+      <div className="fixed inset-0 bg-bg flex items-center justify-center z-50 p-8">
+        <div className="text-center max-w-md">
+          <div className="text-5xl mb-4">🎹</div>
+          <h2 className="text-xl font-bold text-white mb-2">Wider Screen Required</h2>
+          <p className="text-white/40 text-sm">
+            The DAW requires at least 1024px width for a proper experience. Please use a wider screen or resize your browser.
+          </p>
+          <div className="text-[10px] text-white/20 mt-4 font-mono">
+            Current: {typeof window !== 'undefined' ? window.innerWidth : 0}px · Required: 1024px
+          </div>
+        </div>
+      </div>
+    );
   }
 
-  function handleCancelSeparation() {
-    separationCancelledRef.current = true;
-    setSeparationModal({ open: false, trackName: '' });
-  }
-
-  function formatTime(seconds) {
-    const mins = Math.floor(seconds / 60);
-    const secs = Math.floor(seconds % 60);
-    const ms = Math.floor((seconds % 1) * 100);
-    return `${mins}:${secs.toString().padStart(2, "0")}.${ms.toString().padStart(2, "0")}`;
-  }
-
-  const selectedTrack = tracks.find(t => t.id === selectedTrackId);
+  // Selected drum track for drum grid panel
+  const selectedTrack = tracks.find((t) => t.id === selectedTrackId);
+  const showDrumGrid = selectedTrack?.type === 'drum' && !detailPanelMode;
 
   return (
-    <main className="px-6 lg:px-10 pt-8 pb-20 space-y-5">
-      {/* Header */}
-      <div className="flex items-center justify-between">
-        <div>
-          <div className="inline-flex items-center px-3.5 py-1.5 rounded-full bg-white/[0.04] border border-white/[0.06] text-white/50 text-xs font-medium mb-3">
-            <span className="w-1.5 h-1.5 rounded-full bg-fuchsia-400 mr-2.5 animate-pulse" />
-            Live Performance Tools
-          </div>
-          <input
-            type="text"
-            value={projectName}
-            onChange={(e) => setProjectName(e.target.value)}
-            className="block text-3xl md:text-4xl font-display font-bold bg-transparent border-b-2 border-transparent 
-                       hover:border-white/10 focus:border-violet-500/50 outline-none text-white transition-colors"
-          />
-        </div>
+    <div className="daw-container fixed inset-0 flex flex-col bg-[#060610] overflow-hidden" style={{ top: 64 }}>
+      <ToastContainer />
 
-        <div className="flex items-center gap-3">
-          <input
-            ref={fileInputRef}
-            type="file"
-            accept="audio/*"
-            multiple
-            onChange={handleFileUpload}
-            className="hidden"
-          />
-          <button
-            onClick={() => fileInputRef.current?.click()}
-            className="px-6 py-3 rounded-2xl glow-btn font-semibold text-sm flex items-center gap-2"
-          >
-            <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 4v16m8-8H4" />
-            </svg>
-            <span>Add Tracks</span>
-          </button>
-        </div>
-      </div>
-
-      {/* Transport controls */}
-      <div className="section-card rounded-2xl p-4 flex items-center justify-center gap-4">
-        <button
-          onClick={() => seek(0)}
-          className="w-10 h-10 rounded-xl bg-white/[0.04] border border-white/[0.06] text-white/40 hover:text-white hover:bg-white/[0.08] transition-all flex items-center justify-center"
-        >
-          <svg className="w-4 h-4" fill="currentColor" viewBox="0 0 24 24">
-            <path d="M6 6h2v12H6V6zm3.5 6l8.5 6V6l-8.5 6z" />
-          </svg>
-        </button>
-
-        <button
-          onClick={() => isPlaying ? pause() : play()}
-          className="w-14 h-14 rounded-full glow-btn flex items-center justify-center shadow-lg shadow-violet-500/30"
-        >
-          {isPlaying ? (
-            <svg className="w-6 h-6" fill="currentColor" viewBox="0 0 24 24">
-              <path d="M6 4h4v16H6V4zm8 0h4v16h-4V4z" />
-            </svg>
-          ) : (
-            <svg className="w-6 h-6 ml-0.5" fill="currentColor" viewBox="0 0 24 24">
-              <path d="M8 5v14l11-7z" />
-            </svg>
-          )}
-        </button>
-
-        <button
-          onClick={() => { stop(); seek(0); }}
-          className="w-10 h-10 rounded-xl bg-white/[0.04] border border-white/[0.06] text-white/40 hover:text-white hover:bg-white/[0.08] transition-all flex items-center justify-center"
-        >
-          <svg className="w-4 h-4" fill="currentColor" viewBox="0 0 24 24">
-            <path d="M6 6h12v12H6V6z" />
-          </svg>
-        </button>
-
-        <div className="ml-4 font-mono text-lg text-white bg-black/30 px-5 py-2.5 rounded-xl border border-white/[0.04]">
-          {formatTime(currentTime)}
-        </div>
-      </div>
-
-      {/* Timeline */}
-      <Timeline
-        tracks={tracks}
-        currentTime={currentTime}
-        duration={duration}
-        isPlaying={isPlaying}
-        onSeek={seek}
-        onTrackSelect={setSelectedTrackId}
-        selectedTrackId={selectedTrackId}
-        onRegionUpdate={handleRegionUpdate}
-        onSplitRegion={handleSplitRegion}
-        waveformData={waveformData}
-        onTrackContextMenu={handleTrackContextMenu}
+      {/* ── TRANSPORT BAR ── */}
+      <TransportBar
+        audioEngine={audioEngineRef.current}
+        onSave={handleSave}
+        onLoad={handleOpenDrawer}
+        onExport={() => setShowExport(true)}
       />
 
-      {/* Mixer */}
-      <div className="section-card rounded-2xl p-5">
-        <div className="flex items-center justify-between mb-4">
-          <h3 className="text-base font-semibold text-white">Mixer</h3>
-          <span className="text-white/30 text-xs font-mono">{tracks.length}/12 tracks</span>
-        </div>
+      {/* ── MAIN AREA (Track List + Timeline) ── */}
+      <div className="flex flex-1 overflow-hidden">
+        {/* Track list (left sidebar) */}
+        <TrackListPanel
+          scrollY={0}
+          onScrollY={() => {}}
+          onDropFile={handleTrackListDropFile}
+          onContextMenu={handleTrackContextMenu}
+        />
 
-        {tracks.length === 0 ? (
-          <div className="text-center py-14 text-white/25">
-            <div className="text-4xl mb-3">🎛️</div>
-            <p className="text-sm">No tracks yet. Click "Add Tracks" to upload audio files.</p>
-          </div>
-        ) : (
-          <div className="flex gap-3 overflow-x-auto pb-3">
-            {tracks.map((track) => (
-              <div key={track.id} className="relative group">
-                <MixerChannel
-                  track={track}
-                  onVolumeChange={handleVolumeChange}
-                  onPanChange={handlePanChange}
-                  onMuteToggle={handleMuteToggle}
-                  onSoloToggle={handleSoloToggle}
-                  onNameChange={handleNameChange}
-                  onFadeChange={handleFadeChange}
-                />
-                <button
-                  onClick={() => handleDeleteTrack(track.id)}
-                  className="absolute -top-1.5 -right-1.5 w-5 h-5 rounded-full bg-rose-500 text-white text-[10px] 
-                             opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center
-                             shadow-lg shadow-rose-500/30"
-                >
-                  ×
-                </button>
-              </div>
-            ))}
-
-            <button
-              onClick={() => fileInputRef.current?.click()}
-              className="flex-shrink-0 w-24 min-h-[340px] rounded-xl border border-dashed border-white/[0.08]
-                         hover:border-violet-500/30 transition-all flex flex-col items-center justify-center text-white/20
-                         hover:text-violet-400 hover:bg-violet-500/[0.03]"
-            >
-              <svg className="w-6 h-6 mb-2" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M12 4v16m8-8H4" />
-              </svg>
-              <span className="text-[10px]">Add Track</span>
-            </button>
-          </div>
-        )}
+        {/* Timeline (main) */}
+        <ArrangementView onDropAudioFile={handleDropAudioFile} />
       </div>
 
-      {/* Selected track info */}
-      {selectedTrack && (
-        <div className="section-card rounded-2xl p-5">
-          <h3 className="text-sm font-semibold text-white/50 uppercase tracking-wider mb-4">Track Settings</h3>
-          <div className="grid grid-cols-2 md:grid-cols-5 gap-3">
-            <div className="bg-white/[0.03] rounded-xl p-4 border border-white/[0.04]">
-              <div className="text-white/30 text-[10px] uppercase tracking-wider mb-1">Name</div>
-              <div className="text-white font-medium text-sm truncate">
-                {selectedTrack.name}
-              </div>
-            </div>
-            <div className="bg-white/[0.03] rounded-xl p-4 border border-white/[0.04]">
-              <div className="text-white/30 text-[10px] uppercase tracking-wider mb-1">Volume</div>
-              <div className="text-white font-medium text-sm font-mono">
-                {selectedTrack.volume === 0 ? '-∞ dB' : `${Math.round(20 * Math.log10(selectedTrack.volume))} dB`}
-              </div>
-            </div>
-            <div className="bg-white/[0.03] rounded-xl p-4 border border-white/[0.04]">
-              <div className="text-white/30 text-[10px] uppercase tracking-wider mb-1">Pan</div>
-              <div className="text-white font-medium text-sm font-mono">
-                {selectedTrack.pan === 0 ? 'Center' : selectedTrack.pan > 0 ? `R ${Math.round(selectedTrack.pan * 100)}%` : `L ${Math.round(Math.abs(selectedTrack.pan) * 100)}%`}
-              </div>
-            </div>
-            <div className="bg-white/[0.03] rounded-xl p-4 border border-white/[0.04]">
-              <div className="text-white/30 text-[10px] uppercase tracking-wider mb-1">Fade In</div>
-              <div className="text-fuchsia-400 font-medium text-sm font-mono">
-                {selectedTrack.fadeIn?.toFixed(1) || '0.0'}s
-              </div>
-            </div>
-            <div className="bg-white/[0.03] rounded-xl p-4 border border-white/[0.04]">
-              <div className="text-white/30 text-[10px] uppercase tracking-wider mb-1">Fade Out</div>
-              <div className="text-amber-400 font-medium text-sm font-mono">
-                {selectedTrack.fadeOut?.toFixed(1) || '0.0'}s
-              </div>
-            </div>
-          </div>
+      {/* ── DETAIL PANEL (bottom) ── */}
+      {showDrumGrid ? (
+        <div className="border-t border-white/[0.06] bg-[rgba(8,8,22,0.95)]" style={{ height: 200 }}>
+          <DrumGrid trackId={selectedTrackId} />
         </div>
+      ) : (
+        <DetailPanel />
       )}
 
-      {/* Live Intelligence */}
-      <LiveIntelligence
-        onScaleChange={setScaleSettings}
-        onDetectedNote={setDetectedNote}
+      {/* ── RESIZE DIVIDER ── */}
+      <ResizeDivider onResize={handleMixerResize} />
+
+      {/* ── MIXER PANEL ── */}
+      <MixerPanel
+        audioEngine={audioEngineRef.current}
+        onOpenFx={handleOpenFx}
+        height={mixerHeight}
       />
 
-      {/* Piano Keyboard */}
-      <PianoKeyboard
-        scaleNotes={scaleSettings.scaleNotes}
-        detectedNote={detectedNote}
-        showScaleGuide={true}
-        octaves={3}
-      />
+      {/* ── SCALE CORRECTOR PANEL ── */}
+      <ScaleCorrectorPanel />
 
-      {/* ── Context Menu Overlay ─────────────────────────── */}
+      {/* ── CONTEXT MENU (floating) ── */}
       {contextMenu && (
         <TrackContextMenu
           x={contextMenu.x}
           y={contextMenu.y}
           track={contextMenu.track}
-          onClose={closeContextMenu}
-          onExtractStems={handleStemSeparation}
-          onDeleteTrack={handleDeleteTrack}
-          onMuteToggle={handleMuteToggle}
-          onSoloToggle={handleSoloToggle}
+          onClose={() => setContextMenu(null)}
+          onAction={handleContextMenuAction}
         />
       )}
 
-      {/* ── Stem Separation Modal ────────────────────────── */}
+      {/* ── FX Plugin UI (floating modal) ── */}
+      {openFx && (
+        <FXPluginUI
+          trackId={openFx.trackId}
+          fx={openFx.fx}
+          onClose={() => setOpenFx(null)}
+          onUpdate={handleUpdateFx}
+        />
+      )}
+
+      {/* ── Export Dialog ── */}
+      {showExport && (
+        <ExportDialog
+          onClose={() => setShowExport(false)}
+          onExportWav={handleExportWav}
+          onExportMidi={handleExportMidi}
+          tracks={tracks}
+        />
+      )}
+
+      {/* ── Stem Separation Modal ── */}
       <StemSeparationModal
         isOpen={separationModal.open}
         trackName={separationModal.trackName}
-        onCancel={handleCancelSeparation}
+        onCancel={() => { separationCancelledRef.current = true; setSeparationModal({ open: false, trackName: '' }); }}
       />
-    </main>
+
+      {/* ── Saved Projects Drawer ── */}
+      <SavedItemsDrawer
+        isOpen={drawerOpen}
+        onClose={() => setDrawerOpen(false)}
+        title="My Projects"
+        items={savedItems}
+        loading={savedLoading}
+        onSelect={handleLoadProject}
+        onDelete={handleDeleteProject}
+        emptyIcon="🎛️"
+        emptyMessage="No saved projects yet."
+        renderItem={(item) => (
+          <>
+            <div className="text-sm font-medium text-white truncate">{item.projectName || 'Untitled'}</div>
+            <div className="flex items-center gap-3 mt-1 text-[11px] text-white/30">
+              <span>{item.trackCount || 0} tracks</span>
+              <span>{new Date(item.updatedAt).toLocaleDateString('en-US',{ month:'short', day:'numeric' })}</span>
+            </div>
+          </>
+        )}
+      />
+    </div>
   );
 }

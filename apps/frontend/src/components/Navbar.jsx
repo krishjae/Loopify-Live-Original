@@ -1,8 +1,10 @@
 import { useState, useRef, useEffect } from "react";
 import { NavLink } from "react-router-dom";
+import { useAuth } from "../context/AuthContext";
 import Login from "../pages/Login";
 
-export default function Navbar({ user, onLogin, onLogout }) {
+export default function Navbar() {
+  const { user, logout } = useAuth();
   const [loginMode, setLoginMode] = useState(null); // null | "signin" | "signup"
   const [mobileOpen, setMobileOpen] = useState(false);
   const [profileOpen, setProfileOpen] = useState(false);
@@ -19,14 +21,13 @@ export default function Navbar({ user, onLogin, onLogout }) {
     return () => document.removeEventListener("mousedown", handler);
   }, []);
 
-  const handleLoginSuccess = (session) => {
+  const handleLoginSuccess = () => {
     setLoginMode(null);
-    onLogin?.(session);
   };
 
   const handleLogout = () => {
     setProfileOpen(false);
-    onLogout?.();
+    logout();
   };
 
   return (
@@ -179,7 +180,7 @@ export default function Navbar({ user, onLogin, onLogout }) {
       {loginMode && (
         <Login
           initialMode={loginMode}
-          onLogin={handleLoginSuccess}
+          onSuccess={handleLoginSuccess}
           onClose={() => setLoginMode(null)}
         />
       )}

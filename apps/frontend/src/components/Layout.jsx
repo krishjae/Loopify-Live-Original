@@ -1,10 +1,10 @@
 import { Outlet } from "react-router-dom";
 import Navbar from "./Navbar";
 
-export default function Layout({ user, onLogin, onLogout }) {
+export default function Layout() {
   return (
     <div className="min-h-screen grain-overlay">
-      <Navbar user={user} onLogin={onLogin} onLogout={onLogout} />
+      <Navbar />
       <Outlet />
     </div>
   );

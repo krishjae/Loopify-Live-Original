@@ -5,6 +5,115 @@
 
 const API_BASE = 'http://localhost:3001/api';
 
+/* ═══════════════════════════════════════════
+   HELPERS
+   ═══════════════════════════════════════════ */
+
+async function authFetch(url, options = {}, token) {
+    const headers = { ...options.headers };
+    if (token) headers['Authorization'] = `Bearer ${token}`;
+    if (!(options.body instanceof FormData)) {
+        headers['Content-Type'] = headers['Content-Type'] || 'application/json';
+    }
+
+    const res = await fetch(url, { ...options, headers });
+    if (!res.ok) {
+        const body = await res.json().catch(() => ({}));
+        throw new Error(body.error || `Request failed (${res.status})`);
+    }
+    return res.json();
+}
+
+/* ═══════════════════════════════════════════
+   AUTH
+   ═══════════════════════════════════════════ */
+
+export async function apiRegister(name, email, password) {
+    return authFetch(`${API_BASE}/auth/register`, {
+        method: 'POST',
+        body: JSON.stringify({ name, email, password }),
+    });
+}
+
+export async function apiLogin(email, password) {
+    return authFetch(`${API_BASE}/auth/login`, {
+        method: 'POST',
+        body: JSON.stringify({ email, password }),
+    });
+}
+
+export async function apiGetMe(token) {
+    return authFetch(`${API_BASE}/auth/me`, {}, token);
+}
+
+/* ═══════════════════════════════════════════
+   SAVED LYRICS
+   ═══════════════════════════════════════════ */
+
+export async function saveLyrics(data, token) {
+    return authFetch(`${API_BASE}/saved/lyrics`, {
+        method: 'POST',
+        body: JSON.stringify(data),
+    }, token);
+}
+
+export async function getSavedLyrics(token) {
+    return authFetch(`${API_BASE}/saved/lyrics`, {}, token);
+}
+
+export async function getSavedLyricsById(id, token) {
+    return authFetch(`${API_BASE}/saved/lyrics/${id}`, {}, token);
+}
+
+export async function updateSavedLyrics(id, data, token) {
+    return authFetch(`${API_BASE}/saved/lyrics/${id}`, {
+        method: 'PUT',
+        body: JSON.stringify(data),
+    }, token);
+}
+
+export async function deleteSavedLyrics(id, token) {
+    return authFetch(`${API_BASE}/saved/lyrics/${id}`, {
+        method: 'DELETE',
+    }, token);
+}
+
+/* ═══════════════════════════════════════════
+   SAVED DAW PROJECTS
+   ═══════════════════════════════════════════ */
+
+export async function saveProject(data, token) {
+    return authFetch(`${API_BASE}/saved/projects`, {
+        method: 'POST',
+        body: JSON.stringify(data),
+    }, token);
+}
+
+export async function getSavedProjects(token) {
+    return authFetch(`${API_BASE}/saved/projects`, {}, token);
+}
+
+export async function getSavedProjectById(id, token) {
+    return authFetch(`${API_BASE}/saved/projects/${id}`, {}, token);
+}
+
+export async function updateSavedProject(id, data, token) {
+    return authFetch(`${API_BASE}/saved/projects/${id}`, {
+        method: 'PUT',
+        body: JSON.stringify(data),
+    }, token);
+}
+
+export async function deleteSavedProject(id, token) {
+    return authFetch(`${API_BASE}/saved/projects/${id}`, {
+        method: 'DELETE',
+    }, token);
+}
+
+/* ═══════════════════════════════════════════
+   AUDIO UPLOAD & ANALYSIS
+   ═══════════════════════════════════════════ */
+
 /**
  * Upload audio file for analysis
  */

@@ -4,6 +4,9 @@ node_modules/
 # Uploaded & generated audio files
 uploads/
 separated/
+**/uploads/
+**/separated/
+*.wav
 
 # Build outputs
 dist/

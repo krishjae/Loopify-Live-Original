@@ -1,5 +1,6 @@
 import { useState, useEffect, useRef } from "react";
 import { motion } from "framer-motion";
+import { useAuth } from "../context/AuthContext";
 
 /* ══════════════════════════════════════════════
    BACKGROUND EFFECTS DATA
@@ -25,37 +26,6 @@ const eqBars = Array.from({ length: 32 }, (_, i) => ({
   delay: i * 0.08,
   maxHeight: 20 + Math.random() * 60,
 }));
-
-/* ── localStorage auth ── */
-const USERS_KEY = "loopify_users";
-const SESSION_KEY = "loopify_session";
-
-const DEMO_USER = {
-  id: "demo-001",
-  name: "Demo User",
-  email: "demo@loopify.com",
-  password: "demo123",
-};
-
-function getUsers() {
-  try {
-    const raw = localStorage.getItem(USERS_KEY);
-    const users = raw ? JSON.parse(raw) : [];
-    // Seed demo user if not present
-    if (!users.find((u) => u.email === DEMO_USER.email)) {
-      users.push({ ...DEMO_USER });
-      localStorage.setItem(USERS_KEY, JSON.stringify(users));
-    }
-    return users;
-  } catch {
-    localStorage.setItem(USERS_KEY, JSON.stringify([{ ...DEMO_USER }]));
-    return [{ ...DEMO_USER }];
-  }
-}
-
-function saveUsers(users) {
-  localStorage.setItem(USERS_KEY, JSON.stringify(users));
-}
 
 /* ══════════════════════════════════════════════
    CANVAS PARTICLE RING
@@ -124,7 +94,8 @@ function ParticleCanvas() {
 /* ══════════════════════════════════════════════
    LOGIN COMPONENT
    ══════════════════════════════════════════════ */
-export default function Login({ onLogin, onClose, initialMode = "signin" }) {
+export default function Login({ onSuccess, onClose, initialMode = "signin" }) {
+  const auth = useAuth();
   const [isSignUp, setIsSignUp] = useState(initialMode === "signup");
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
@@ -133,7 +104,7 @@ export default function Login({ onLogin, onClose, initialMode = "signin" }) {
   const [loading, setLoading] = useState(false);
   const [success, setSuccess] = useState(false);
 
-  const handleSubmit = (e) => {
+  const handleSubmit = async (e) => {
     e.preventDefault();
     setError("");
 
@@ -152,45 +123,19 @@ export default function Login({ onLogin, onClose, initialMode = "signin" }) {
 
     setLoading(true);
 
-    setTimeout(() => {
-      const users = getUsers();
-
+    try {
       if (isSignUp) {
-        if (users.find((u) => u.email.toLowerCase() === email.toLowerCase())) {
-          setLoading(false);
-          setError("An account with this email already exists");
-          return;
-        }
-        const newUser = { id: `user-${Date.now()}`, name, email, password };
-        users.push(newUser);
-        saveUsers(users);
-        const session = { id: newUser.id, name: newUser.name, email: newUser.email };
-        localStorage.setItem(SESSION_KEY, JSON.stringify(session));
-        setLoading(false);
-        setSuccess(true);
-        setTimeout(() => onLogin?.(session), 600);
+        await auth.register(name, email, password);
       } else {
-        const match = users.find(
-          (u) => u.email.toLowerCase() === email.toLowerCase() && u.password === password
-        );
-        if (!match) {
-          setLoading(false);
-          setError("Invalid email or password");
-          return;
-        }
-        const session = { id: match.id, name: match.name, email: match.email };
-        localStorage.setItem(SESSION_KEY, JSON.stringify(session));
-        setLoading(false);
-        setSuccess(true);
-        setTimeout(() => onLogin?.(session), 600);
+        await auth.login(email, password);
       }
-    }, 400);
-  };
-
-  const fillDemo = () => {
-    setEmail(DEMO_USER.email);
-    setPassword(DEMO_USER.password);
-    setError("");
+      setSuccess(true);
+      setTimeout(() => onSuccess?.(), 600);
+    } catch (err) {
+      setError(err.message || "Authentication failed");
+    } finally {
+      setLoading(false);
+    }
   };
 
   return (
@@ -482,31 +427,6 @@ export default function Login({ onLogin, onClose, initialMode = "signin" }) {
             {isSignUp ? "Sign in" : "Sign up"}
           </button>
         </p>
-
-        {/* ── Demo credentials ── */}
-        {!isSignUp && (
-          <div className="mt-4 px-4 py-3 rounded-xl bg-violet-500/[0.06] border border-violet-500/10">
-            <div className="flex items-center justify-between">
-              <div>
-                <p className="text-[10px] text-white/30 font-semibold uppercase tracking-widest mb-1">
-                  Demo Login
-                </p>
-                <p className="text-xs text-white/40">
-                  <span className="text-white/50">demo@loopify.com</span>
-                  {" · "}
-                  <span className="text-white/50">demo123</span>
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={fillDemo}
-                className="px-3 py-1.5 rounded-lg bg-violet-500/15 hover:bg-violet-500/25 text-violet-400 text-xs font-semibold transition-all"
-              >
-                Use Demo
-              </button>
-            </div>
-          </div>
-        )}
       </motion.div>
     </section>
   );
